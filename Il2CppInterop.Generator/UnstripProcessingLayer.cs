@@ -21,7 +21,9 @@ public class UnstripProcessingLayer : UnstripBaseProcessingLayer
                 return;
             }
 
-            RuntimeContext runtimeContext = new(DotNetRuntimeInfo.NetFramework(4, 7), null, KnownCorLibs.MsCorLib_v4_0_0_0, null, Directory.GetDirectories(directoryPath, "*", SearchOption.AllDirectories).Append(directoryPath));
+            // Only search the given directories; the default resolver also searches the host's .NET Framework GAC
+            var searchDirectories = Directory.GetDirectories(directoryPath, "*", SearchOption.AllDirectories).Append(directoryPath);
+            RuntimeContext runtimeContext = new(DotNetRuntimeInfo.NetFramework(4, 7), PathAssemblyResolver.FromSearchDirectories(searchDirectories), KnownCorLibs.MsCorLib_v4_0_0_0, null);
             assemblyList = Directory.GetFiles(directoryPath, "*.dll", SearchOption.AllDirectories)
                 .Select(path => AssemblyDefinition.FromFile(path, createRuntimeContext: false))
                 .ToList();

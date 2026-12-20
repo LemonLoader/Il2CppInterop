@@ -102,6 +102,8 @@ public abstract class UnstripBaseProcessingLayer : Cpp2IlProcessingLayer
                 }
             }
 
+            // Types outside the unstrip assemblies (e.g. in mscorlib) are checked against the game's own types
+            var gameTypes = new ContextResolver(appContext, runtimeContext);
             var invalidTypes = new HashSet<TypeDefinition>(runtimeContext.SignatureComparer);
             var injectedTypesDictionary = new Dictionary<TypeDefinition, TypeAnalysisContext>(runtimeContext.SignatureComparer);
             while (nonExistingTypes.TryDequeue(out var nonExistingType))
@@ -111,7 +113,7 @@ public abstract class UnstripBaseProcessingLayer : Cpp2IlProcessingLayer
                     invalidTypes.Add(nonExistingType);
                     continue;
                 }
-                if (ContainsAnyAbstractGenericMethods(nonExistingType, runtimeContext))
+                if (ContainsAnyAbstractGenericMethods(nonExistingType, runtimeContext, gameTypes))
                 {
                     invalidTypes.Add(nonExistingType);
                     continue;
@@ -123,34 +125,40 @@ public abstract class UnstripBaseProcessingLayer : Cpp2IlProcessingLayer
                     var baseTypeResolved = baseType.TryResolve(runtimeContext);
                     if (baseTypeResolved is null)
                     {
-                        invalidTypes.Add(nonExistingType);
-                        continue;
+                        if (!CanInheritFrom(gameTypes.Resolve(baseType)))
+                        {
+                            invalidTypes.Add(nonExistingType);
+                            continue;
+                        }
                     }
-                    if (baseTypeResolved.GenericParameters.Count > 0)
+                    else
                     {
-                        invalidTypes.Add(nonExistingType);
-                        continue;
-                    }
-                    if (baseTypeResolved.DeclaringType is not null)
-                    {
-                        // We don't currently support nested types
-                        invalidTypes.Add(nonExistingType);
-                        continue;
-                    }
-                    if (invalidTypes.Contains(baseTypeResolved))
-                    {
-                        invalidTypes.Add(nonExistingType);
-                        continue;
-                    }
-                    if (ContainsAnyAbstractGenericMethods(baseTypeResolved, runtimeContext))
-                    {
-                        invalidTypes.Add(nonExistingType);
-                        continue;
-                    }
-                    if (!existingTypesDictionary.ContainsKey(baseTypeResolved) && !injectedTypesDictionary.ContainsKey(baseTypeResolved))
-                    {
-                        nonExistingTypes.Enqueue(nonExistingType);
-                        continue;
+                        if (baseTypeResolved.GenericParameters.Count > 0)
+                        {
+                            invalidTypes.Add(nonExistingType);
+                            continue;
+                        }
+                        if (baseTypeResolved.DeclaringType is not null)
+                        {
+                            // We don't currently support nested types
+                            invalidTypes.Add(nonExistingType);
+                            continue;
+                        }
+                        if (invalidTypes.Contains(baseTypeResolved))
+                        {
+                            invalidTypes.Add(nonExistingType);
+                            continue;
+                        }
+                        if (ContainsAnyAbstractGenericMethods(baseTypeResolved, runtimeContext, gameTypes))
+                        {
+                            invalidTypes.Add(nonExistingType);
+                            continue;
+                        }
+                        if (!existingTypesDictionary.ContainsKey(baseTypeResolved) && !injectedTypesDictionary.ContainsKey(baseTypeResolved))
+                        {
+                            nonExistingTypes.Enqueue(nonExistingType);
+                            continue;
+                        }
                     }
                 }
 
@@ -160,6 +168,8 @@ public abstract class UnstripBaseProcessingLayer : Cpp2IlProcessingLayer
                     var interfaceTypeResolved = interfaceType?.TryResolve(runtimeContext);
                     if (interfaceTypeResolved is null)
                     {
+                        if (CanInheritFrom(gameTypes.Resolve(interfaceType)))
+                            continue;
                         invalidTypes.Add(nonExistingType);
                         shouldSkipToNextType = true;
                         break;
@@ -183,7 +193,7 @@ public abstract class UnstripBaseProcessingLayer : Cpp2IlProcessingLayer
                         shouldSkipToNextType = true;
                         break;
                     }
-                    if (ContainsAnyAbstractGenericMethods(interfaceTypeResolved, runtimeContext))
+                    if (ContainsAnyAbstractGenericMethods(interfaceTypeResolved, runtimeContext, gameTypes))
                     {
                         invalidTypes.Add(nonExistingType);
                         shouldSkipToNextType = true;
@@ -451,7 +461,7 @@ public abstract class UnstripBaseProcessingLayer : Cpp2IlProcessingLayer
         }
     }
 
-    private static bool ContainsAnyAbstractGenericMethods(TypeDefinition type, RuntimeContext runtimeContext)
+    private static bool ContainsAnyAbstractGenericMethods(TypeDefinition type, RuntimeContext runtimeContext, ContextResolver gameTypes)
     {
         while (type.IsAbstract)
         {
@@ -461,10 +471,31 @@ public abstract class UnstripBaseProcessingLayer : Cpp2IlProcessingLayer
                 break;
             var baseTypeResolved = type.BaseType.TryResolve(runtimeContext);
             if (baseTypeResolved is null)
-                return true; // If we can't resolve the base type, we have to assume it contains abstract generic methods
+                return ContainsAnyAbstractGenericMethods(gameTypes.Resolve(type.BaseType));
             type = baseTypeResolved;
         }
         return false;
+    }
+
+    private static bool ContainsAnyAbstractGenericMethods(TypeAnalysisContext? type)
+    {
+        if (type is null)
+            return true; // If we can't resolve the base type, we have to assume it contains abstract generic methods
+        for (; type is not null && type.IsAbstract; type = type.BaseType)
+        {
+            if (type.Methods.Any(m => m.IsAbstract && m.GenericParameters.Count > 0))
+                return true;
+        }
+        return false;
+    }
+
+    // Same requirements as for a base or interface from the unstrip assemblies
+    private static bool CanInheritFrom(TypeAnalysisContext? type)
+    {
+        return type is not null
+            && type.GenericParameters.Count == 0
+            && type.DeclaringType is null
+            && !ContainsAnyAbstractGenericMethods(type);
     }
 
     private static void AddNestedTypes(TypeDefinition declaringType, TypeAnalysisContext declaringTypeContext, Queue<TypeDefinition> nonExistingTypes, Dictionary<TypeDefinition, TypeAnalysisContext> existingTypes)
