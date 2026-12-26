@@ -42,7 +42,7 @@ jobs:
         run: |
           dotnet nuget push ./bin/NuGet/*.nupkg \
             --skip-duplicate \
-            --api-key ${{ secrets.NUGET_TOKEN }} \
+            --api-key "${{ secrets.NUGET_TOKEN }}" \
             --source "https://nuget.trev.app/v3/index.json"
 
       - name: Publish a release
