@@ -59,6 +59,14 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
 
         public override IntPtr FindTargetMethod()
         {
+            if (InjectorHelpers.IsArm64)
+                return (IntPtr)(long)InjectorHelpers.Arm64Locator.FindGenericMethodGetMethod();
+
+            return FindTargetMethodX86();
+        }
+
+        private IntPtr FindTargetMethodX86()
+        {
             var genericMethodGetMethod = s_Signatures
                 .Select(s => MemoryUtils.FindSignatureInModule(InjectorHelpers.Il2CppModule, s))
                 .FirstOrDefault(p => p != 0);

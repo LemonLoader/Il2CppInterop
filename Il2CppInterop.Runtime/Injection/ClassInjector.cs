@@ -17,7 +17,6 @@ using Il2CppInterop.Runtime.Runtime.VersionSpecific.Class;
 using Il2CppInterop.Runtime.Runtime.VersionSpecific.MethodInfo;
 using Il2CppInterop.Runtime.Runtime.VersionSpecific.Type;
 using Microsoft.Extensions.Logging;
-using ValueType = Il2CppSystem.ValueType;
 using Void = Il2CppSystem.Void;
 
 namespace Il2CppInterop.Runtime.Injection;
@@ -928,9 +927,9 @@ public static unsafe partial class ClassInjector
                 body.Emit(OpCodes.Ldc_I4_0);
                 body.Emit(OpCodes.Conv_I);
             }
-            else if (monoMethod.ReturnType.IsValueType)
+            else if (monoMethod.ReturnType.IsValueType || monoMethod.ReturnType.IsNonBlittableStruct())
             {
-                var returnValue = body.DeclareLocal(monoMethod.ReturnType);
+                var returnValue = body.DeclareLocal(monoMethod.ReturnType.IsValueType ? monoMethod.ReturnType : monoMethod.ReturnType.NativeType());
                 body.Emit(OpCodes.Stloc, returnValue);
                 var classField = typeof(Il2CppClassPointerStore<>).MakeGenericType(monoMethod.ReturnType)
                     .GetField(nameof(Il2CppClassPointerStore<int>.NativeClassPtr));
@@ -1003,11 +1002,11 @@ public static unsafe partial class ClassInjector
         for (var i = 1; i < managedParameters.Length; i++)
         {
             var parameter = managedParameters[i];
-            if (parameter.IsSubclassOf(typeof(ValueType)))
+            if (parameter.IsNonBlittableStruct())
             {
                 body.Emit(OpCodes.Ldc_I8, Il2CppClassPointerStore.GetNativeClassPointer(parameter).ToInt64());
                 body.Emit(OpCodes.Conv_I);
-                body.Emit(Environment.Is64BitProcess ? OpCodes.Ldarg : OpCodes.Ldarga_S, i);
+                body.Emit(nativeParameterTypes[i] == typeof(IntPtr) ? OpCodes.Ldarg : OpCodes.Ldarga_S, i);
                 body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.il2cpp_value_box)));
             }
             else
@@ -1105,6 +1104,8 @@ public static unsafe partial class ClassInjector
             body.Emit(OpCodes.Ldloc, managedReturnVariable);
             if (monoMethod.ReturnType == typeof(string))
                 body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.ManagedStringToIl2Cpp))!);
+            else if (method.ReturnType != typeof(IntPtr) && monoMethod.ReturnType.IsNonBlittableStruct())
+                body.Emit(OpCodes.Call, TrampolineHelpers.GetUnboxToNativeMethod(method.ReturnType));
             else if (!monoMethod.ReturnType.IsValueType)
                 body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.Il2CppObjectBaseToPtr))!);
         }

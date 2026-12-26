@@ -1,6 +1,5 @@
 ﻿using System.Reflection;
 using System.Reflection.Emit;
-using System.Runtime.InteropServices;
 using HarmonyLib;
 using HarmonyLib.Public.Patching;
 using Il2CppInterop.Common;
@@ -13,7 +12,6 @@ using Il2CppInterop.Runtime.Startup;
 using Microsoft.Extensions.Logging;
 using MonoMod.Cil;
 using MonoMod.Utils;
-using ValueType = Il2CppSystem.ValueType;
 using Void = Il2CppSystem.Void;
 
 namespace Il2CppInterop.HarmonySupport;
@@ -31,10 +29,6 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
     private static readonly MethodInfo ObjectBaseToPtrMethodInfo
         = AccessTools.Method(typeof(IL2CPP),
             nameof(IL2CPP.Il2CppObjectBaseToPtr));
-
-    private static readonly MethodInfo ObjectBaseToPtrNotNullMethodInfo
-        = AccessTools.Method(typeof(IL2CPP),
-            nameof(IL2CPP.Il2CppObjectBaseToPtrNotNull));
 
     private static readonly MethodInfo ReportExceptionMethodInfo
         = AccessTools.Method(typeof(Il2CppDetourMethodPatcher), nameof(ReportException));
@@ -136,8 +130,8 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         var unmanagedTrampolineMethod = GenerateNativeToManagedTrampoline(managedHookedMethod).Generate();
 
         // Apply a detour from the unmanaged implementation to the patched harmony method
-        var unmanagedDelegateType = DelegateTypeFactory.instance.CreateDelegateType(unmanagedTrampolineMethod,
-            CallingConvention.Cdecl);
+        var unmanagedDelegateType = TrampolineHelpers.CreateDelegateType(unmanagedTrampolineMethod.ReturnType,
+            unmanagedTrampolineMethod.GetParameters().Select(x => x.ParameterType).ToArray());
 
         var unmanagedDelegate = unmanagedTrampolineMethod.CreateDelegate(unmanagedDelegateType);
         DelegateCache.Add(unmanagedDelegate);
@@ -187,25 +181,6 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         return dmd;
     }
 
-    // Tries to guess whether a function needs a return buffer for the return struct, in all cases except win64 it's undefined behaviour
-    private static bool IsReturnBufferNeeded(int size)
-    {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            // https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170#return-values
-            return size != 1 && size != 4 && size != 8;
-        }
-
-        if (Environment.Is64BitProcess)
-        {
-            // x64 gcc and clang seem to use a return buffer for everything above 16 bytes
-            return size > 16;
-        }
-
-        // Looks like on x32 gcc and clang return buffer is always used
-        return true;
-    }
-
     private DynamicMethodDefinition GenerateNativeToManagedTrampoline(MethodInfo targetManagedMethodInfo)
     {
         // managedParams are the interop types used on the managed side
@@ -215,25 +190,9 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         var managedReturnType = AccessTools.GetReturnedType(Original);
         var unmanagedReturnType = managedReturnType.NativeType();
 
-        var returnSize = IntPtr.Size;
-
-        var isReturnValueType = managedReturnType.IsSubclassOf(typeof(ValueType));
-        if (isReturnValueType)
-        {
-            uint align = 0;
-            returnSize = IL2CPP.il2cpp_class_value_size(Il2CppClassPointerStore.GetNativeClassPointer(managedReturnType), ref align);
-        }
-
-        var hasReturnBuffer = isReturnValueType && IsReturnBufferNeeded(returnSize);
-        if (hasReturnBuffer)
-        // C compilers seem to return large structs by allocating a return buffer on caller's side and passing it as the first parameter
-        // TODO: Handle ARM
-        // TODO: Check if this applies to values other than structs
-        {
-            unmanagedReturnType = typeof(IntPtr);
-            paramStartIndex++;
-        }
-
+        // Structs are returned by value through their native type, so the runtime applies the platform's convention for
+        // large returns: a hidden buffer in rcx (Windows x64), rdi (System V x64) or x8 (ARM64, which isn't an argument
+        // register and can't be emulated with an extra parameter).
         if (!Original.IsStatic)
         {
             paramStartIndex++;
@@ -243,12 +202,6 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         var unmanagedParams =
             new Type[managedParams.Length + paramStartIndex +
                      1]; // +1 for methodInfo at the end
-
-        if (hasReturnBuffer)
-        // With GCC the return buffer seems to be the first param, same is likely with other compilers too
-        {
-            unmanagedParams[0] = typeof(IntPtr);
-        }
 
         if (!Original.IsStatic)
         {
@@ -273,12 +226,12 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
 
         if (!Original.IsStatic)
         {
-            EmitConvertArgumentToManaged(il, paramStartIndex - 1, Original.DeclaringType, out _);
+            EmitConvertArgumentToManaged(il, paramStartIndex - 1, Original.DeclaringType, typeof(IntPtr), out _);
         }
 
         for (var i = 0; i < managedParams.Length; ++i)
         {
-            EmitConvertArgumentToManaged(il, i + paramStartIndex, managedParams[i], out indirectVariables[i]);
+            EmitConvertArgumentToManaged(il, i + paramStartIndex, managedParams[i], unmanagedParams[i + paramStartIndex], out indirectVariables[i]);
         }
 
         // Run the managed method
@@ -315,37 +268,16 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         // Convert the return value back to an IL2CPP friendly type (if there was a return value), and then return
         if (managedReturnVariable != null)
         {
-            if (hasReturnBuffer)
-            {
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Ldloc, managedReturnVariable);
-                il.Emit(OpCodes.Call, ObjectBaseToPtrNotNullMethodInfo);
-                EmitUnbox(il);
-                il.Emit(OpCodes.Ldc_I4, returnSize);
-                il.Emit(OpCodes.Cpblk);
-
-                // Return the same pointer to the return buffer
-                il.Emit(OpCodes.Ldarg_0);
-            }
+            il.Emit(OpCodes.Ldloc, managedReturnVariable);
+            if (unmanagedReturnType != typeof(IntPtr) && managedReturnType.IsNonBlittableStruct())
+                il.Emit(OpCodes.Call, TrampolineHelpers.GetUnboxToNativeMethod(unmanagedReturnType));
             else
-            {
-                il.Emit(OpCodes.Ldloc, managedReturnVariable);
                 EmitConvertManagedTypeToIL2CPP(il, managedReturnType);
-            }
         }
 
         il.Emit(OpCodes.Ret);
 
         return dmd;
-    }
-
-    private static void EmitUnbox(ILGenerator il)
-    {
-        il.Emit(OpCodes.Ldc_I4_2);
-        il.Emit(OpCodes.Conv_I);
-        il.Emit(OpCodes.Sizeof, typeof(void*));
-        il.Emit(OpCodes.Mul);
-        il.Emit(OpCodes.Add);
     }
 
     private static void ReportException(Exception ex) =>
@@ -366,11 +298,15 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
     private static void EmitConvertArgumentToManaged(ILGenerator il,
         int argIndex,
         Type managedParamType,
+        Type unmanagedParamType,
         out LocalBuilder variable)
     {
         variable = null;
 
-        bool needsBoxing = managedParamType.IsSubclassOf(typeof(ValueType));
+        bool needsBoxing = managedParamType.IsNonBlittableStruct();
+
+        // Struct parameters are passed by value, a struct's this is a pointer
+        var loadStructAddress = unmanagedParamType == typeof(IntPtr) ? OpCodes.Ldarg_S : OpCodes.Ldarga_S;
 
         if (needsBoxing)
         {
@@ -391,7 +327,7 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
                 il.Emit(OpCodes.Call, AccessTools.Method(typeof(IL2CPP), nameof(IL2CPP.il2cpp_object_new)));
                 var objLocal = il.DeclareLocal(typeof(IntPtr));
                 il.Emit(OpCodes.Stloc, objLocal);
-                il.Emit(Environment.Is64BitProcess ? OpCodes.Ldarg : OpCodes.Ldarga_S, argIndex);
+                il.Emit(loadStructAddress, argIndex);
                 il.Emit(OpCodes.Ldloc, objLocal);
                 il.Emit(OpCodes.Call, AccessTools.Method(typeof(IL2CPP), nameof(IL2CPP.il2cpp_object_unbox)));
                 il.Emit(OpCodes.Ldc_I4, (int)valueSize);
@@ -403,9 +339,7 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
                 // Box struct into object first before conversion
                 il.Emit(OpCodes.Ldc_I8, classPtr.ToInt64());
                 il.Emit(OpCodes.Conv_I);
-                // On x64, struct is always a pointer but it is a non-pointer on x86
-                // We don't handle byref structs on x86 yet but we're yet to encounter those
-                il.Emit(Environment.Is64BitProcess ? OpCodes.Ldarg : OpCodes.Ldarga_S, argIndex);
+                il.Emit(loadStructAddress, argIndex);
                 il.Emit(OpCodes.Call,
                     AccessTools.Method(typeof(IL2CPP),
                         nameof(IL2CPP.il2cpp_value_box)));

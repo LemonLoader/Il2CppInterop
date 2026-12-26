@@ -140,6 +140,14 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
 
         public override IntPtr FindTargetMethod()
         {
+            if (InjectorHelpers.IsArm64)
+                return (IntPtr)(long)InjectorHelpers.Arm64Locator.FindGetTypeInfoFromTypeDefinitionIndex();
+
+            return FindTargetMethodX86();
+        }
+
+        private IntPtr FindTargetMethodX86()
+        {
             return FindGetTypeInfoFromTypeDefinitionIndex();
         }
     }

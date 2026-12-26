@@ -11,6 +11,7 @@ using Il2CppInterop.Common;
 using Il2CppInterop.Common.Extensions;
 using Il2CppInterop.Common.XrefScans;
 using Il2CppInterop.Runtime.Injection.Hooks;
+using Il2CppInterop.Runtime.Injection.NativeAnalysis;
 using Il2CppInterop.Runtime.Runtime;
 using Il2CppInterop.Runtime.Runtime.VersionSpecific.Assembly;
 using Il2CppInterop.Runtime.Runtime.VersionSpecific.Class;
@@ -27,11 +28,60 @@ namespace Il2CppInterop.Runtime.Injection
         internal static Assembly Il2CppMscorlib = typeof(Il2CppSystem.Type).Assembly;
         internal static INativeAssemblyStruct InjectedAssembly;
         internal static INativeImageStruct InjectedImage;
-        internal static ProcessModule Il2CppModule = Process.GetCurrentProcess()
-            .Modules.OfType<ProcessModule>()
-            .Single((x) => x.ModuleName is "GameAssembly.dll" or "GameAssembly.dylib" or "GameAssembly.so" or "UserAssembly.dll" || string.Equals(x.ModuleName, "GameAssembly.dll", StringComparison.OrdinalIgnoreCase));
 
-        internal static IntPtr Il2CppHandle = NativeLibrary.Load("GameAssembly", typeof(InjectorHelpers).Assembly, null);
+        private static readonly string[] s_ModuleNames = { "GameAssembly.dll", "GameAssembly.dylib", "GameAssembly.so", "UserAssembly.dll", "libil2cpp.so" };
+        private static readonly Lazy<ProcessModule> s_Il2CppModule = new(FindIl2CppModule);
+        private static readonly Lazy<Arm64Il2CppLocator> s_Arm64Locator = new(CreateArm64Locator);
+
+        internal static ProcessModule Il2CppModule => s_Il2CppModule.Value;
+        internal static IntPtr Il2CppHandle => Il2CppNativeLibrary.Handle;
+
+        internal static bool IsArm64 => RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
+        internal static Arm64Il2CppLocator Arm64Locator => s_Arm64Locator.Value;
+
+        // On Linux and Android, searching modules by name could lead to multiple results for the same library, this checks a different way.
+        private static ProcessModule FindIl2CppModule()
+        {
+            var modules = Process.GetCurrentProcess().Modules.OfType<ProcessModule>().ToList();
+            if (TryGetIl2CppExport(nameof(IL2CPP.il2cpp_class_from_name), out var anchor))
+            {
+                var containing = modules.FirstOrDefault(m =>
+                    (ulong)anchor >= (ulong)m.BaseAddress && (ulong)anchor - (ulong)m.BaseAddress < (ulong)m.ModuleMemorySize);
+                if (containing != null)
+                    return containing;
+            }
+
+            return modules
+                .Where(x => x.ModuleName != null && s_ModuleNames.Any(name => string.Equals(x.ModuleName, name, StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(x => (ulong)x.BaseAddress)
+                .FirstOrDefault()
+                ?? throw new DllNotFoundException("Couldn't find the IL2CPP module in the process module list");
+        }
+
+        private static Arm64Il2CppLocator CreateArm64Locator()
+        {
+            var anchor = GetIl2CppExport(nameof(IL2CPP.il2cpp_class_from_name));
+            if (!UnixModuleInfo.TryGetImageBase(anchor, out var imageBase))
+                throw new DllNotFoundException($"Couldn't find the image containing the IL2CPP export at 0x{anchor:X}");
+
+            ElfImage image;
+            try
+            {
+                image = ElfImage.FromLoadedModule(imageBase);
+            }
+            catch (BadImageFormatException e)
+            {
+                throw new PlatformNotSupportedException(
+                    "Locating IL2CPP internals on ARM64 is only supported for ELF images (Android and Linux)", e);
+            }
+
+            Logger.Instance.LogTrace("IL2CPP image at 0x{ImageBase}, load bias 0x{LoadBias}", imageBase.ToInt64().ToString("X"), image.LoadBias.ToString("X"));
+
+            return new Arm64Il2CppLocator(
+                image,
+                name => TryGetIl2CppExport(name, out var address) ? (ulong)address : 0,
+                message => Logger.Instance.LogTrace("[ARM64] {Message}", message));
+        }
 
         internal static readonly Dictionary<Type, OpCode> StIndOpcodes = new()
         {
@@ -68,10 +118,12 @@ namespace Il2CppInterop.Runtime.Injection
         private static readonly Class_GetFieldDefaultValue_Hook GetFieldDefaultValueHook = new();
         private static readonly Class_FromIl2CppType_Hook FromIl2CppTypeHook = new();
         private static readonly Class_FromName_Hook FromNameHook = new();
+        private static readonly ScriptingMethodInvoke_Hook ScriptingMethodInvokeHook = new();
         internal static void Setup()
         {
             if (InjectedAssembly == null) CreateInjectedAssembly();
-            if (Il2CppInteropRuntime.Instance.UnityVersion.Major >= 6000)
+            // On ARM64 the version taking an Il2CppGenericMethod* is hooked for every Unity version
+            if (Il2CppInteropRuntime.Instance.UnityVersion.Major >= 6000 && !IsArm64)
                 GenericMethodGetMethodHook_Unity6.ApplyHook();
             else
                 GenericMethodGetMethodHook.ApplyHook();
@@ -80,6 +132,10 @@ namespace Il2CppInterop.Runtime.Injection
             ClassInit ??= FindClassInit();
             FromIl2CppTypeHook.ApplyHook();
             FromNameHook.ApplyHook();
+
+            // Only required for Android apps that unstrip libunity.so
+            if (OperatingSystem.IsAndroid())
+                ScriptingMethodInvokeHook.ApplyHook();
         }
 
         internal static long CreateClassToken(IntPtr classPointer)
@@ -107,7 +163,7 @@ namespace Il2CppInterop.Runtime.Injection
         {
             if (!TryGetIl2CppExport(name, out var address))
             {
-                throw new NotSupportedException($"Couldn't find {name} in {Il2CppModule.ModuleName}'s exports");
+                throw new NotSupportedException($"Couldn't find {name} in the IL2CPP module's exports");
             }
 
             return address;
@@ -192,6 +248,11 @@ namespace Il2CppInterop.Runtime.Injection
                 Logger.Instance.LogTrace("GameAssembly.dll: 0x{Il2CppModuleAddress}", Il2CppModule.BaseAddress.ToInt64().ToString("X2"));
                 throw new NotSupportedException("Failed to use signature for Class::Init and a substitute cannot be found, please create an issue and report your unity version & game");
             }
+
+            // ARM64 requires special handling
+            if (IsArm64)
+                return Marshal.GetDelegateForFunctionPointer<d_ClassInit>((nint)Arm64Locator.FindClassInit());
+
             nint pClassInit = s_ClassInitSignatures
                 .Select(s => MemoryUtils.FindSignatureInModule(Il2CppModule, s))
                 .FirstOrDefault(p => p != 0);

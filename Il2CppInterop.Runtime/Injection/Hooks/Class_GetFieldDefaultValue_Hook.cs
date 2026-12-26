@@ -211,6 +211,14 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
 
         public override IntPtr FindTargetMethod()
         {
+            if (InjectorHelpers.IsArm64)
+                return (IntPtr)(long)InjectorHelpers.Arm64Locator.FindClassGetFieldDefaultValue();
+
+            return FindTargetMethodX86();
+        }
+
+        private IntPtr FindTargetMethodX86()
+        {
             // NOTE: In some cases this pointer will be MetadataCache::GetFieldDefaultValueForField due to Field::GetDefaultFieldValue being
             // inlined but we'll treat it the same even though it doesn't receive the type parameter the RDX register
             // doesn't get cleared so we still get the same parameters

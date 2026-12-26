@@ -167,6 +167,10 @@ public static class DelegateSupport
         {
             bodyBuilder.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.ManagedStringToIl2Cpp))!);
         }
+        else if (returnType != typeof(IntPtr) && managedMethod.ReturnType.IsNonBlittableStruct())
+        {
+            bodyBuilder.Emit(OpCodes.Call, TrampolineHelpers.GetUnboxToNativeMethod(returnType));
+        }
         else if (!managedMethod.ReturnType.IsValueType)
         {
             var labelNull = bodyBuilder.DefineLabel();

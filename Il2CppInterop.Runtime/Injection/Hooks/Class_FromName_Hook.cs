@@ -33,6 +33,14 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
 
         public override IntPtr FindTargetMethod()
         {
+            if (InjectorHelpers.IsArm64)
+                return (IntPtr)(long)InjectorHelpers.Arm64Locator.FindClassFromName();
+
+            return FindTargetMethodX86();
+        }
+
+        private IntPtr FindTargetMethodX86()
+        {
             var classFromNameAPI = InjectorHelpers.GetIl2CppExport(nameof(IL2CPP.il2cpp_class_from_name));
             Logger.Instance.LogTrace("il2cpp_class_from_name: 0x{ClassFromNameApiAddress}", classFromNameAPI.ToInt64().ToString("X2"));
 
