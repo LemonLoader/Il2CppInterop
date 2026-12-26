@@ -18,6 +18,15 @@ public interface IDetourProvider
     IDetour Create<TDelegate>(nint original, TDelegate target) where TDelegate : Delegate;
 }
 
+/// <summary>
+/// A provider that knows how few bytes it needs to patch. Other providers are assumed to need 16 on ARM64.
+/// </summary>
+public interface INativeDetourProvider : IDetourProvider
+{
+    /// <summary>Size in bytes of the smallest function this provider can detour.</summary>
+    int MinimumPatchSize { get; }
+}
+
 internal static class Detour
 {
     public static IDetour Apply<T>(nint original, T target, out T trampoline) where T : Delegate

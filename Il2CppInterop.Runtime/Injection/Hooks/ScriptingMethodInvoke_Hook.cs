@@ -94,7 +94,7 @@ internal unsafe class ScriptingMethodInvoke_Hook : Hook<ScriptingMethodInvoke_Ho
         if (!symbols.TryGetValue(TargetSymbol, out var target))
             return IntPtr.Zero;
 
-        if (target.Size != 0 && target.Size < (ulong)Arm64Il2CppLocator.MinimumHookableSize)
+        if (target.Size != 0 && target.Size < (ulong)InjectorHelpers.MinimumPatchSize)
         {
             Logger.Instance.LogWarning("scripting_method_invoke is only {Size} bytes long; not hooking it", target.Size);
             return IntPtr.Zero;

@@ -39,6 +39,11 @@ namespace Il2CppInterop.Runtime.Injection
         internal static bool IsArm64 => RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
         internal static Arm64Il2CppLocator Arm64Locator => s_Arm64Locator.Value;
 
+        internal static int MinimumPatchSize =>
+            Il2CppInteropRuntime.Instance.DetourProvider is INativeDetourProvider provider
+                ? provider.MinimumPatchSize
+                : Arm64Il2CppLocator.DefaultMinimumPatchSize;
+
         // On Linux and Android, searching modules by name could lead to multiple results for the same library, this checks a different way.
         private static ProcessModule FindIl2CppModule()
         {
@@ -80,7 +85,8 @@ namespace Il2CppInterop.Runtime.Injection
             return new Arm64Il2CppLocator(
                 image,
                 name => TryGetIl2CppExport(name, out var address) ? (ulong)address : 0,
-                message => Logger.Instance.LogTrace("[ARM64] {Message}", message));
+                message => Logger.Instance.LogTrace("[ARM64] {Message}", message),
+                minimumPatchSize: MinimumPatchSize);
         }
 
         internal static readonly Dictionary<Type, OpCode> StIndOpcodes = new()
