@@ -20,6 +20,10 @@ public static unsafe class IL2CPP
 {
     private static readonly Dictionary<string, IntPtr> ourImagesMap = new();
 
+    // Missing before Unity had incremental GC
+    private static readonly bool ourHasWriteBarrier =
+        Il2CppNativeLibrary.TryGetExport(nameof(il2cpp_gc_wbarrier_set_field), out _);
+
     static IL2CPP()
     {
         var domain = il2cpp_domain_get();
@@ -367,6 +371,34 @@ public static unsafe class IL2CPP
     {
         // ignore obj
         *(IntPtr*)targetAddress = value;
+    }
+
+    internal static void WriteReference(IntPtr obj, IntPtr targetAddress, IntPtr value)
+    {
+        if (ourHasWriteBarrier)
+            il2cpp_gc_wbarrier_set_field(obj, targetAddress, value);
+        else
+            *(IntPtr*)targetAddress = value;
+    }
+
+    /// <summary>Copies an unboxed struct into an object or array, with write barriers for the references in it.</summary>
+    public static void CopyStructToHeap(IntPtr obj, IntPtr targetAddress, IntPtr sourceAddress, IntPtr structClass)
+    {
+        uint align = 0;
+        var size = il2cpp_class_value_size(structClass, ref align);
+
+        if (!ourHasWriteBarrier || !il2cpp_class_has_references(structClass))
+        {
+            Buffer.MemoryCopy((void*)sourceAddress, (void*)targetAddress, size, size);
+            return;
+        }
+
+        // The barrier only stores the value and marks the address, so it's safe for words that aren't references
+        var offset = 0;
+        for (; offset + IntPtr.Size <= size; offset += IntPtr.Size)
+            il2cpp_gc_wbarrier_set_field(obj, targetAddress + offset, *(IntPtr*)(sourceAddress + offset));
+        for (; offset < size; offset++)
+            *(byte*)(targetAddress + offset) = *(byte*)(sourceAddress + offset);
     }
 
     // IL2CPP Functions

@@ -1,6 +1,5 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.CompilerServices;
 using Il2CppInterop.Runtime.Runtime;
 
 namespace Il2CppInterop.Runtime.InteropTypes.Arrays;
@@ -59,21 +58,19 @@ public class Il2CppReferenceArray<T> : Il2CppArrayBase<T> where T : Il2CppObject
         return new Il2CppReferenceArray<T>(arr);
     }
 
-    private static unsafe void StoreValue(IntPtr targetPointer, IntPtr valuePointer)
+    private void StoreValue(IntPtr targetPointer, IntPtr valuePointer)
     {
         if (ourElementIsValueType)
         {
             if (valuePointer == IntPtr.Zero)
                 throw new NullReferenceException();
 
-            var valueRawPointer = (byte*)IL2CPP.il2cpp_object_unbox(valuePointer);
-            var targetRawPointer = (byte*)targetPointer;
-
-            Unsafe.CopyBlock(targetRawPointer, valueRawPointer, (uint)ourElementTypeSize);
+            IL2CPP.CopyStructToHeap(Pointer, targetPointer, IL2CPP.il2cpp_object_unbox(valuePointer),
+                Il2CppClassPointerStore<T>.NativeClassPtr);
         }
         else
         {
-            *(IntPtr*)targetPointer = valuePointer;
+            IL2CPP.WriteReference(Pointer, targetPointer, valuePointer);
         }
     }
 

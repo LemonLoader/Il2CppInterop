@@ -42,6 +42,7 @@ public class RuntimeAssemblyReferences
     public Lazy<IMethodDefOrRef> IL2CPP_ResolveICall { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_gc_wbarrier_set_field { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_FieldWriteWbarrierStub { get; private set; }
+    public Lazy<IMethodDefOrRef> IL2CPP_CopyStructToHeap { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_field_get_offset { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_field_static_get_value { get; private set; }
     public Lazy<IMethodDefOrRef> IL2CPP_il2cpp_field_static_set_value { get; private set; }
@@ -306,6 +307,13 @@ public class RuntimeAssemblyReferences
         {
             var mr = ReferenceCreator.CreateStaticMethodReference("FieldWriteWbarrierStub", ResolveType("System.Void"),
                 ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), ResolveType("System.IntPtr"), ResolveType("System.IntPtr"), ResolveType("System.IntPtr"));
+            return mr;
+        });
+
+        IL2CPP_CopyStructToHeap = new Lazy<IMethodDefOrRef>(() =>
+        {
+            var mr = ReferenceCreator.CreateStaticMethodReference("CopyStructToHeap", ResolveType("System.Void"),
+                ResolveType("Il2CppInterop.Runtime.IL2CPP").ToTypeDefOrRef(), ResolveType("System.IntPtr"), ResolveType("System.IntPtr"), ResolveType("System.IntPtr"), ResolveType("System.IntPtr"));
             return mr;
         });
 

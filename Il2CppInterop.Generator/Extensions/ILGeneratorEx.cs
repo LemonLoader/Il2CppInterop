@@ -56,11 +56,7 @@ public static class ILGeneratorEx
                 var classPointerFieldRef =
                     ReferenceCreator.CreateFieldReference("NativeClassPtr", imports.Module.IntPtr(), classPointerTypeRef.ToTypeDefOrRef());
                 body.Add(OpCodes.Ldsfld, enclosingType.NewType.DeclaringModule!.DefaultImporter.ImportField(classPointerFieldRef));
-                body.Add(OpCodes.Ldc_I4_0);
-                body.Add(OpCodes.Conv_U);
-                body.Add(OpCodes.Call, imports.IL2CPP_il2cpp_class_value_size.Value);
-                body.Add(OpCodes.Cpblk);
-                body.Add(OpCodes.Pop);
+                body.Add(OpCodes.Call, imports.IL2CPP_CopyStructToHeap.Value);
             }
         }
         else
@@ -116,11 +112,7 @@ public static class ILGeneratorEx
         body.Add(OpCodes.Call, imports.IL2CPP_il2cpp_object_unbox.Value);
         body.Add(OpCodes.Ldloc, tempLocal);
         body.Add(OpCodes.Call, imports.IL2CPP_il2cpp_object_get_class.Value);
-        body.Add(OpCodes.Ldc_I4_0);
-        body.Add(OpCodes.Conv_U);
-        body.Add(OpCodes.Call, imports.IL2CPP_il2cpp_class_value_size.Value);
-        body.Add(OpCodes.Cpblk);
-        body.Add(OpCodes.Pop);
+        body.Add(OpCodes.Call, imports.IL2CPP_CopyStructToHeap.Value);
         body.Add(OpCodes.Br_S, finalNop);
 
         storePointerNop.Instruction = body.Add(OpCodes.Nop);
