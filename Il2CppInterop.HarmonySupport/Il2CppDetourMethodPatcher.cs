@@ -178,6 +178,19 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
             .Emit(Mono.Cecil.Cil.OpCodes.Ldc_I8, modifiedNativeMethodInfo.Pointer.ToInt64())
             .Emit(Mono.Cecil.Cil.OpCodes.Conv_I);
 
+        // Native callers don't always set `this` when the method doesn't use it, so it can be null here
+        if (!Original.IsStatic)
+        {
+            cursor.Goto(0);
+            while (cursor.TryGotoNext(x => x.MatchLdarg(0),
+                       x => x.MatchCall(typeof(IL2CPP), nameof(IL2CPP.Il2CppObjectBaseToPtrNotNull))))
+            {
+                cursor.Index++;
+                cursor.Remove();
+                cursor.Emit(Mono.Cecil.Cil.OpCodes.Call, ObjectBaseToPtrMethodInfo);
+            }
+        }
+
         return dmd;
     }
 
