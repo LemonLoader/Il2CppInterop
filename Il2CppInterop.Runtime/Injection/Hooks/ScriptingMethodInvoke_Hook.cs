@@ -24,7 +24,18 @@ internal unsafe class ScriptingMethodInvoke_Hook : Hook<ScriptingMethodInvoke_Ho
     private const string TargetSymbol =
         "_Z23scripting_method_invoke18ScriptingMethodPtr18ScriptingObjectPtrR18ScriptingArgumentsP21ScriptingExceptionPtrb";
 
+    private readonly IDetourProvider _detourProvider;
+    private readonly ILogger? _logger;
     private bool _loggedNullMethod;
+
+    public ScriptingMethodInvoke_Hook(IDetourProvider detourProvider, ILogger? logger)
+    {
+        _detourProvider = detourProvider;
+        _logger = logger;
+    }
+
+    protected override IDetourProvider DetourProvider => _detourProvider;
+    protected override ILogger Log => _logger ?? Logger.Instance;
 
     public override string TargetMethodName => "scripting_method_invoke";
     public override MethodDelegate GetDetour() => Hook;
@@ -39,7 +50,7 @@ internal unsafe class ScriptingMethodInvoke_Hook : Hook<ScriptingMethodInvoke_Ho
             if (!_loggedNullMethod)
             {
                 _loggedNullMethod = true;
-                Logger.Instance.LogWarning("scripting_method_invoke was called with a null method (stripped?); returning null");
+                Log.LogWarning("scripting_method_invoke was called with a null method (stripped?); returning null");
             }
 
             return null;
@@ -50,7 +61,7 @@ internal unsafe class ScriptingMethodInvoke_Hook : Hook<ScriptingMethodInvoke_Ho
 
     public override void TargetMethodNotFound()
     {
-        Logger.Instance.LogWarning(
+        Log.LogWarning(
             "scripting_method_invoke wasn't found (libunity.so without symbols?); calls to stripped methods may crash");
     }
 
@@ -62,16 +73,16 @@ internal unsafe class ScriptingMethodInvoke_Hook : Hook<ScriptingMethodInvoke_Ho
         }
         catch (Exception e)
         {
-            Logger.Instance.LogWarning("Couldn't locate scripting_method_invoke: {Error}", e.Message);
+            Log.LogWarning("Couldn't locate scripting_method_invoke: {Error}", e.Message);
             return IntPtr.Zero;
         }
     }
 
-    private static IntPtr FindTargetMethodCore()
+    private IntPtr FindTargetMethodCore()
     {
         if (!NativeLibrary.TryLoad(LibraryName, out var handle) || !NativeLibrary.TryGetExport(handle, AnchorSymbol, out var anchor))
         {
-            Logger.Instance.LogTrace("{Library} or its {Anchor} export isn't available", LibraryName, AnchorSymbol);
+            Log.LogTrace("{Library} or its {Anchor} export isn't available", LibraryName, AnchorSymbol);
             return IntPtr.Zero;
         }
 
@@ -80,23 +91,23 @@ internal unsafe class ScriptingMethodInvoke_Hook : Hook<ScriptingMethodInvoke_Ho
             return IntPtr.Zero;
 
         var loadBias = ElfImage.FromLoadedModule(imageBase).LoadBias;
-        Logger.Instance.LogTrace("{Library}: {Path}, base 0x{Base}, load bias 0x{Bias}", LibraryName, path,
+        Log.LogTrace("{Library}: {Path}, base 0x{Base}, load bias 0x{Bias}", LibraryName, path,
             imageBase.ToInt64().ToString("X"), loadBias.ToString("X"));
 
         var symbols = ElfFileSymbols.Find(path!, AnchorSymbol, TargetSymbol);
 
         if (!symbols.TryGetValue(AnchorSymbol, out var fileAnchor) || loadBias + fileAnchor.Value != (ulong)anchor)
         {
-            Logger.Instance.LogWarning("{Path} doesn't match the loaded {Library}; not hooking scripting_method_invoke", path, LibraryName);
+            Log.LogWarning("{Path} doesn't match the loaded {Library}; not hooking scripting_method_invoke", path, LibraryName);
             return IntPtr.Zero;
         }
 
         if (!symbols.TryGetValue(TargetSymbol, out var target))
             return IntPtr.Zero;
 
-        if (target.Size != 0 && target.Size < (ulong)InjectorHelpers.MinimumPatchSize)
+        if (target.Size != 0 && target.Size < (ulong)Detour.GetMinimumPatchSize(DetourProvider))
         {
-            Logger.Instance.LogWarning("scripting_method_invoke is only {Size} bytes long; not hooking it", target.Size);
+            Log.LogWarning("scripting_method_invoke is only {Size} bytes long; not hooking it", target.Size);
             return IntPtr.Zero;
         }
 

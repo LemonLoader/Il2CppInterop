@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Runtime.InteropServices;
 using Il2CppInterop.Common;
+using Il2CppInterop.Runtime.Startup;
 using Microsoft.Extensions.Logging;
 
 namespace Il2CppInterop.Runtime.Injection
@@ -11,8 +12,13 @@ namespace Il2CppInterop.Runtime.Injection
         private T _detour;
         private T _method;
         private T _original;
+        private IDetour _appliedDetour;
 
         public T Original => _original;
+        public bool IsApplied => _isApplied;
+
+        protected virtual IDetourProvider DetourProvider => Il2CppInteropRuntime.Instance.DetourProvider;
+        protected virtual ILogger Log => Logger.Instance;
 
         public abstract string TargetMethodName { get; }
         public abstract T GetDetour();
@@ -35,10 +41,10 @@ namespace Il2CppInterop.Runtime.Injection
                 return;
             }
 
-            Logger.Instance.LogTrace("{MethodName} found: 0x{MethodPtr}", TargetMethodName, methodPtr.ToInt64().ToString("X2"));
+            Log.LogTrace("{MethodName} found: 0x{MethodPtr}", TargetMethodName, methodPtr.ToInt64().ToString("X2"));
 
             _detour = GetDetour();
-            Detour.Apply(methodPtr, _detour, out _original);
+            _appliedDetour = Detour.Apply(DetourProvider, methodPtr, _detour, out _original);
             _method = Marshal.GetDelegateForFunctionPointer<T>(methodPtr);
             _isApplied = true;
         }

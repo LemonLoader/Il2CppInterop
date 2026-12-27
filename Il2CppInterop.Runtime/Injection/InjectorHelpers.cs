@@ -40,9 +40,7 @@ namespace Il2CppInterop.Runtime.Injection
         internal static Arm64Il2CppLocator Arm64Locator => s_Arm64Locator.Value;
 
         internal static int MinimumPatchSize =>
-            Il2CppInteropRuntime.Instance.DetourProvider is INativeDetourProvider provider
-                ? provider.MinimumPatchSize
-                : Arm64Il2CppLocator.DefaultMinimumPatchSize;
+            Detour.GetMinimumPatchSize(Il2CppInteropRuntime.Instance.DetourProvider);
 
         // On Linux and Android, searching modules by name could lead to multiple results for the same library, this checks a different way.
         private static ProcessModule FindIl2CppModule()
@@ -124,7 +122,6 @@ namespace Il2CppInterop.Runtime.Injection
         private static readonly Class_GetFieldDefaultValue_Hook GetFieldDefaultValueHook = new();
         private static readonly Class_FromIl2CppType_Hook FromIl2CppTypeHook = new();
         private static readonly Class_FromName_Hook FromNameHook = new();
-        private static readonly ScriptingMethodInvoke_Hook ScriptingMethodInvokeHook = new();
         internal static void Setup()
         {
             if (InjectedAssembly == null) CreateInjectedAssembly();
@@ -141,7 +138,7 @@ namespace Il2CppInterop.Runtime.Injection
 
             // Only required for Android apps that unstrip libunity.so
             if (OperatingSystem.IsAndroid())
-                ScriptingMethodInvokeHook.ApplyHook();
+                ScriptingMethodInvokeGuard.Install(Il2CppInteropRuntime.Instance.DetourProvider);
         }
 
         internal static long CreateClassToken(IntPtr classPointer)

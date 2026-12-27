@@ -1,5 +1,5 @@
 ﻿using System;
-using Il2CppInterop.Runtime.Startup;
+using Il2CppInterop.Runtime.Injection.NativeAnalysis;
 
 namespace Il2CppInterop.Runtime.Injection;
 
@@ -29,9 +29,12 @@ public interface INativeDetourProvider : IDetourProvider
 
 internal static class Detour
 {
-    public static IDetour Apply<T>(nint original, T target, out T trampoline) where T : Delegate
+    public static int GetMinimumPatchSize(IDetourProvider provider) =>
+        provider is INativeDetourProvider native ? native.MinimumPatchSize : Arm64Il2CppLocator.DefaultMinimumPatchSize;
+
+    public static IDetour Apply<T>(IDetourProvider provider, nint original, T target, out T trampoline) where T : Delegate
     {
-        var detour = Il2CppInteropRuntime.Instance.DetourProvider.Create(original, target);
+        var detour = provider.Create(original, target);
         trampoline = detour.GenerateTrampoline<T>();
         detour.Apply();
         return detour;
